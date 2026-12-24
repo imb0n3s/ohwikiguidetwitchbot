@@ -76,7 +76,9 @@ async function getAllTitles() {
   const titles = [];
   let apcontinue;
   do {
-    const data = await apiGet({ action: "query", list: "allpages", aplimit: "500", apnamespace: "0", ...(apcontinue ? { apcontinue } : {}) });
+    // apfilterredir: skip redirect stubs (e.g. "Pyro Dino" -> "Deviation") so questions resolve to the
+    // real page's "## Pyro Dino" section instead of an empty "Redirect to:" page
+    const data = await apiGet({ action: "query", list: "allpages", aplimit: "500", apnamespace: "0", apfilterredir: "nonredirects", ...(apcontinue ? { apcontinue } : {}) });
     for (const p of data.query.allpages) if (!IGNORE_TITLES.has(p.title)) titles.push(p.title);
     apcontinue = data.continue?.apcontinue;
   } while (apcontinue);
@@ -114,7 +116,7 @@ async function getSectionIndex() {
 
 async function searchTitles(query, limit = 5) {
   const data = await apiGet({ action: "query", list: "search", srsearch: query, srlimit: String(limit), srwhat: "text" });
-  return data.query.search.map((r) => r.title).filter((t) => !IGNORE_TITLES.has(t));
+  return data.query.search.filter((r) => !IGNORE_TITLES.has(r.title) && !/^#REDIRECT/i.test(r.snippet || "")).map((r) => r.title);
 }
 
 async function getPageText(title) {
@@ -248,7 +250,7 @@ async function getVocab() {
   vocabCache = { ts: Date.now(), words };
   return words;
 }
-const COMMON = new Set("endless dream dreams manibus winter isles abyss monolith scenario endless what where when which does drop drops from find get can you have there their about with this that these those they them then than into your yours more most some like just also only good best build builds need needs want wants make makes give gives tell tells show shows will would could should might much many very really please thanks thank should still again every each other another after before over under between through during without within because while until since being been have having take takes took come comes came know knows think thinks mean means meaning kind type sort thing things stuff item items scenario scenarios game".split(" "));
+const COMMON = new Set("endless dream dreams manibus winter isles abyss monolith scenario endless what where when which does drop drops from find get can you have there their about with this that these those they them then than into your yours more most some like just also only good best build builds need needs want wants make makes give gives tell tells show shows will would could should might much many very really please thanks thank should still again every each other another after before over under between through during without within because while until since being been have having take takes took come comes came know knows think thinks mean means meaning kind type sort thing things stuff item items scenario scenarios game attack attacks attacking ability abilities skill skills skills damage health heal heals healing power powers effect effects stats stat level levels unlock unlocks craft crafts crafting cook cooks cooking recipe recipes location locations spawn spawns boss bosses weapon weapons armor gear mods price prices cost costs sell sells buy buys grow grows farm farms farming color colour colors colours".split(" "));
 async function correctSpelling(question) {
   let vocab;
   try { vocab = await getVocab(); } catch { return question; }
@@ -316,4 +318,29 @@ async function findRelevantPages(question, max = 3) {
   return picks.slice(0, max);
 }
 
-module.exports = { correctSpelling, htmlToText, findRelevantPages, getPageText, trimForQuestion, getSectionIndex, nameWords, includesName, expandNicknames, pageUrl, answerUrl, isDeviationPage, getLinkable, getAllTitles, searchTitles, WIKI_BASE };
+// Which tab of the Deviation page a deviation lives under ("Pyro Dino" -> "Combat"), parsed from
+// the page's data objects (craftingData / combatData / territoryData / fusedData).
+const DEVIATION_PAGE = "Deviation";
+const TAB_OF = { craftingData: "Crafting", combatData: "Combat", territoryData: "Territory", fusedData: "Fused", deviationsData: "Deviations" };
+let tabCache = { map: null, ts: 0 };
+async function deviationTab(name) {
+  if (!tabCache.map || Date.now() - tabCache.ts > TITLES_TTL_MS) {
+    const map = new Map();
+    try {
+      const raw = await (await fetch(`${WIKI_BASE}/index.php?title=${DEVIATION_PAGE}&action=raw`, { headers: { "User-Agent": UA } })).text();
+      const starts = [...raw.matchAll(/^const (\w+Data) = \{/gm)];
+      starts.forEach((m, i) => {
+        const tab = TAB_OF[m[1]]; if (!tab) return;
+        const block = raw.slice(m.index, starts[i + 1] ? starts[i + 1].index : raw.length);
+        for (const t of block.matchAll(/title:\s*"([^"]+)"/g)) {
+          const key = t[1].toLowerCase();
+          if (!map.has(key) || map.get(key) === "Deviations") map.set(key, tab); // prefer the specific tab
+        }
+      });
+    } catch (e) { console.error("[wiki] deviation tabs failed:", e.message); }
+    tabCache = { map, ts: Date.now() };
+  }
+  return tabCache.map.get(String(name || "").toLowerCase()) || null;
+}
+
+module.exports = { deviationTab, DEVIATION_PAGE, correctSpelling, htmlToText, findRelevantPages, getPageText, trimForQuestion, getSectionIndex, nameWords, includesName, expandNicknames, pageUrl, answerUrl, isDeviationPage, getLinkable, getAllTitles, searchTitles, WIKI_BASE };
